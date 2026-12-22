@@ -1,5 +1,7 @@
 package com.edgarguitarist.lince.ui
 
+import kotlinx.coroutines.Job
+import androidx.activity.compose.BackHandler
 import android.Manifest
 import android.app.Application
 import android.content.pm.PackageManager
@@ -113,10 +115,23 @@ class AnalisisVM(app: Application) : AndroidViewModel(app) {
     var previa by mutableStateOf<Pair<String, String?>?>(null)
         private set
 
+    /** La hoja del video desde la que se entró a las fotos, para poder volver. */
+    var delVideo by mutableStateOf<Estado?>(null)
+        private set
+
+    private var buscandoFotos: Job? = null
+
+    fun volverAlVideo() {
+        buscandoFotos?.cancel()
+        delVideo?.let { estado = it }
+        delVideo = null
+    }
+
     /** Pasa de la hoja del video a las fotos de su publicación. */
     fun imagenes(v: Video) {
+        delVideo = estado
         estado = Estado.Cargando
-        viewModelScope.launch {
+        buscandoFotos = viewModelScope.launch {
             estado = Motor.imagenes(getApplication(), v)?.let { Estado.Listo(it) }
                 ?: Estado.Error("No encontré imágenes en esta página")
         }
@@ -125,6 +140,8 @@ class AnalisisVM(app: Application) : AndroidViewModel(app) {
     fun analizar(u: String, forzar: Boolean = false) {
         if (u == url && !forzar) return
         url = u
+        buscandoFotos?.cancel()
+        delVideo = null
         estado = Estado.Cargando
         previa = null
         viewModelScope.launch { Motor.previa(u)?.let { if (url == u) previa = it } }
@@ -167,11 +184,16 @@ fun HojaDescarga(url: String, onCerrar: () -> Unit) {
                 .navigationBarsPadding()
                 .padding(bottom = 16.dp)
         ) {
+            // Si se entró a las fotos desde la hoja de un video, siempre se puede volver a ella (también con el botón
+            // Atrás, que si no cerraría la hoja entera): mientras busca, si no encuentra nada y desde la cuadrícula.
+            val atras: (() -> Unit)? = if (vm.delVideo != null) vm::volverAlVideo else null
             when (val e = vm.estado) {
-                Estado.Cargando -> VistaCargando(url, vm.previa)
-                is Estado.Error -> VistaError(e.msg) { vm.analizar(url, forzar = true) }
+                Estado.Cargando -> VistaCargando(url, vm.previa, atras)
+                is Estado.Error ->
+                    if (atras != null) { BackHandler(onBack = atras); VistaError(e.msg, "Volver", atras) }
+                    else VistaError(e.msg, "Reintentar") { vm.analizar(url, forzar = true) }
                 is Estado.Listo -> when (val a = e.analisis) {
-                    is Analisis.Imagenes -> VistaImagenes(a) { elegidas ->
+                    is Analisis.Imagenes -> VistaImagenes(a, atras) { elegidas ->
                         Descargas.encolarImagenes(ctx, a.titulo, a.pagina, elegidas)
                         Toast.makeText(ctx, "Descargando…", Toast.LENGTH_SHORT).show()
                         cerrar()
@@ -203,8 +225,8 @@ private fun Seccion(texto: String) {
 }
 
 @Composable
-private fun VistaCargando(url: String, previa: Pair<String, String?>?) {
-    Titulo("Descargar")
+private fun VistaCargando(url: String, previa: Pair<String, String?>?, atras: (() -> Unit)?) {
+    if (atras != null) SubPagina("Buscando imágenes", atras) {} else Titulo("Descargar")
     // Con el título y la miniatura a la vista, la espera del análisis se siente mucho más corta.
     if (previa != null) Cabecera(Video(url, previa.first, previa.second, null, null, emptyList(), emptyList()))
     Spacer(Modifier.height(28.dp))
@@ -220,7 +242,7 @@ private fun VistaCargando(url: String, previa: Pair<String, String?>?) {
 }
 
 @Composable
-private fun VistaError(msg: String, reintentar: () -> Unit) {
+private fun VistaError(msg: String, boton: String, reintentar: () -> Unit) {
     Titulo("Descargar")
     Spacer(Modifier.height(20.dp))
     Row(verticalAlignment = Alignment.Top) {
@@ -229,7 +251,7 @@ private fun VistaError(msg: String, reintentar: () -> Unit) {
         Text(msg, color = Color.White, fontSize = 14.sp)
     }
     Spacer(Modifier.height(24.dp))
-    BotonAmarillo("Reintentar", onClick = reintentar)
+    BotonAmarillo(boton, onClick = reintentar)
 }
 
 @Composable
@@ -343,6 +365,7 @@ private fun Opcion.tam() = when (this) {
 
 @Composable
 private fun SubPagina(titulo: String, atras: () -> Unit, contenido: @Composable () -> Unit) {
+    BackHandler(onBack = atras) // el botón Atrás vuelve a la hoja en vez de cerrarla
     Row(verticalAlignment = Alignment.CenterVertically) {
         IconButton(onClick = atras) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Atrás", tint = Color.White) }
         Text(titulo, fontSize = 18.sp, fontWeight = FontWeight.Bold, color = Color.White)
@@ -462,12 +485,14 @@ private fun FilaTodo(marcados: SnapshotStateList<Int>, total: Int) {
 
 /** Las fotos de una publicación, en cuadrícula: se tocan para marcar cuáles bajar. */
 @Composable
-private fun VistaImagenes(a: Analisis.Imagenes, onDescargar: (List<Imagen>) -> Unit) {
+private fun VistaImagenes(a: Analisis.Imagenes, atras: (() -> Unit)?, onDescargar: (List<Imagen>) -> Unit) {
     val ctx = LocalContext.current
     val n = a.imagenes.size
     val marcadas = remember(a) { mutableStateListOf(*a.imagenes.indices.toList().toTypedArray()) }
 
-    Titulo(if (n == 1) "Descargar imagen" else "Descargar imágenes")
+    val titulo = if (n == 1) "Descargar imagen" else "Descargar imágenes"
+    // Si se llegó desde la hoja de un video, se puede volver a sus opciones.
+    if (atras != null) SubPagina(titulo, atras) {} else Titulo(titulo)
     Text(a.titulo, color = Color.White, fontSize = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 10.dp))
     if (n > 1) FilaTodo(marcadas, n)
     LazyVerticalGrid(
