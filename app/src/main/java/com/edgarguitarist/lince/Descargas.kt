@@ -26,8 +26,8 @@ object Descargas {
     const val TAG = "descarga"
     const val CARPETA = "Lince"
 
-    /** Encola una descarga. `sub` es el código de idioma de los subtítulos, o null. */
-    fun encolar(ctx: Context, url: String, titulo: String, opcion: Opcion, sub: Subtitulo? = null, directo: String? = null) {
+    /** Encola una descarga. `sub` es el código de idioma de los subtítulos, o null; `foto`, la imagen fija elegida. */
+    fun encolar(ctx: Context, url: String, titulo: String, opcion: Opcion, sub: Subtitulo? = null, directo: String? = null, foto: Int? = null) {
         val (tipo, alto) = when (opcion) {
             is Opcion.Vid -> "video" to opcion.alto
             is Opcion.Aud -> opcion.formato to 0
@@ -42,6 +42,7 @@ object Descargas {
                 "sub" to sub?.codigo,
                 "subAuto" to (sub?.automatico ?: false),
                 "directo" to directo,
+                "foto" to (foto ?: -1),
             ),
         )
     }

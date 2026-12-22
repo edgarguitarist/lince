@@ -84,6 +84,7 @@ import com.edgarguitarist.lince.Analisis
 import com.edgarguitarist.lince.Descargas
 import com.edgarguitarist.lince.Entrada
 import com.edgarguitarist.lince.Imagen
+import com.edgarguitarist.lince.alturas
 import com.edgarguitarist.lince.Motor
 import com.edgarguitarist.lince.Navegador
 import com.edgarguitarist.lince.Opcion
@@ -175,8 +176,8 @@ fun HojaDescarga(url: String, onCerrar: () -> Unit) {
                         Toast.makeText(ctx, "Descargando…", Toast.LENGTH_SHORT).show()
                         cerrar()
                     }
-                    is Analisis.Unico -> VistaVideo(a.video, { vm.imagenes(a.video) }) { op, sub ->
-                        Descargas.encolar(ctx, a.video.url, a.video.titulo, op, sub, a.video.urlDirecta(op))
+                    is Analisis.Unico -> VistaVideo(a.video, { vm.imagenes(a.video) }) { op, sub, foto ->
+                        Descargas.encolar(ctx, a.video.url, a.video.titulo, op, sub, a.video.urlDirecta(op), foto)
                         Toast.makeText(ctx, "Descargando…", Toast.LENGTH_SHORT).show()
                         cerrar()
                     }
@@ -256,7 +257,11 @@ private fun Cabecera(video: Video) {
 }
 
 @Composable
-private fun VistaVideo(video: Video, onImagenes: () -> Unit, onDescargar: (Opcion, Subtitulo?) -> Unit) {
+private fun VistaVideo(video: Video, onImagenes: () -> Unit, onDescargar: (Opcion, Subtitulo?, Int?) -> Unit) {
+    val ctx = LocalContext.current
+    // Publicación de fotos con música (no trae video): el video se arma con todas las fotos o con una sola, fija.
+    val deFotos = video.imagenes.size > 1 && video.alturas().isEmpty()
+    var foto by remember(video) { mutableStateOf<Int?>(null) }
     val rapidas = remember(video) { video.opcionesRapidas() }
     val todas = remember(video) { video.todasLasOpciones() }
     var sel by remember(video) { mutableStateOf<Opcion>(rapidas.last().second) }
@@ -275,6 +280,27 @@ private fun VistaVideo(video: Video, onImagenes: () -> Unit, onDescargar: (Opcio
             FilaOpcion(Icons.Outlined.Subtitles, "Sin subtítulos", "", sub == null) { sub = null; pagina = "principal" }
             video.subtitulos.forEach { s ->
                 FilaOpcion(Icons.Outlined.Subtitles, s.nombre, "", sub == s) { sub = s; pagina = "principal" }
+            }
+        }
+        "foto" -> SubPagina("Imagen del video", { pagina = "principal" }) {
+            FilaOpcion(Icons.Outlined.SmartDisplay, "Todas, una tras otra", "", foto == null) { foto = null; pagina = "principal" }
+            LazyVerticalGrid(
+                GridCells.Fixed(3), Modifier.heightIn(max = 380.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                items(video.imagenes.size) { i ->
+                    Box(
+                        Modifier.aspectRatio(1f).clip(RoundedCornerShape(8.dp)).background(Superficie)
+                            .clickable { foto = i; pagina = "principal" }
+                    ) {
+                        AsyncImage(
+                            ImageRequest.Builder(ctx).data(video.imagenes[i].mini)
+                                .addHeader("Referer", video.url).addHeader("User-Agent", Navegador.UA).build(),
+                            "Imagen ${i + 1}", contentScale = ContentScale.Crop, modifier = Modifier.matchParentSize(),
+                        )
+                        Box(Modifier.align(Alignment.TopEnd).padding(6.dp).background(Color(0x66000000), CircleShape)) { Radio(foto == i) }
+                    }
+                }
             }
         }
         else -> {
@@ -299,10 +325,13 @@ private fun VistaVideo(video: Video, onImagenes: () -> Unit, onDescargar: (Opcio
             if (video.subtitulos.isNotEmpty() && sel is Opcion.Vid) {
                 FilaAjuste("Subtítulos", sub?.nombre ?: "No") { pagina = "subs" }
             }
+            if (deFotos && sel is Opcion.Vid) {
+                FilaAjuste("Imagen del video", foto?.let { "Foto ${it + 1}" } ?: "Todas") { pagina = "foto" }
+            }
             FilaAjuste("Más formatos", "Todo") { pagina = "formatos" }
             FilaAjuste("Imágenes", if (video.imagenes.isEmpty()) "Buscar" else "${video.imagenes.size}", onImagenes)
             Spacer(Modifier.height(16.dp))
-            BotonAmarillo("Descargar") { onDescargar(sel, sub.takeIf { sel is Opcion.Vid }) }
+            BotonAmarillo("Descargar") { onDescargar(sel, sub.takeIf { sel is Opcion.Vid }, foto.takeIf { sel is Opcion.Vid }) }
         }
     }
 }

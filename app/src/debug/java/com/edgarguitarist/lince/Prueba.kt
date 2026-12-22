@@ -23,7 +23,7 @@ class Prueba : BroadcastReceiver() {
                     // La descarga real por DescargaWorker, como desde la hoja; espera a que termine.
                     val titulo = "prueba-${System.currentTimeMillis()}"
                     val t0 = System.currentTimeMillis()
-                    Descargas.encolar(app, i.getStringExtra("url")!!, titulo, Opcion.Vid(alto, null))
+                    Descargas.encolar(app, i.getStringExtra("url")!!, titulo, Opcion.Vid(alto, null), foto = i.getIntExtra("foto", -1).takeIf { it >= 0 })
                     val wm = androidx.work.WorkManager.getInstance(app)
                     while (true) {
                         kotlinx.coroutines.delay(1000)
