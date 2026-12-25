@@ -118,7 +118,7 @@ object Motor {
         val host = runCatching { java.net.URI(url).host.removePrefix("www.").removePrefix("m.") }.getOrNull()
         val prefs = ctx.getSharedPreferences("motor", Context.MODE_PRIVATE)
         val conNavegador = prefs.getStringSet("hosts_navegador", emptySet())!!
-        if (host != null && host in conNavegador) {
+        if (host != null && host in conNavegador && !sinNavegador(url)) {
             Navegador.analizar(ctx, url)?.let { return it }
         }
         iniciar(ctx)
@@ -127,9 +127,8 @@ object Motor {
         } catch (e: Exception) {
             // Primero el navegador (sitios que bloquean a yt-dlp por su huella TLS, o publicaciones de fotos, donde
             // yt-dlp no encuentra ningún video); si tampoco, puede ser un
-            // yt-dlp viejo: se actualiza y se reintenta una vez. Con YouTube el navegador no sirve: solo se
-            // quedaba 30 s esperando (por ejemplo, ante un 429 por muchos pedidos).
-            if (!esYoutube(url)) Navegador.analizar(ctx, url)?.let {
+            // yt-dlp viejo: se actualiza y se reintenta una vez.
+            if (!sinNavegador(url)) Navegador.analizar(ctx, url)?.let {
                 // Solo se recuerda el sitio si dio un video: una publicación de fotos no dice que yt-dlp esté bloqueado.
                 if (host != null && it is Analisis.Unico) prefs.edit().putStringSet("hosts_navegador", conNavegador + host).apply()
                 return it
@@ -149,8 +148,17 @@ object Motor {
         return if (r == null || (sinFormatos && esYoutube(url))) analizarCon(url, YT_CLIENTES) else r
     }
 
-    private fun esYoutube(url: String) = runCatching { java.net.URI(url).host }.getOrNull()
-        ?.let { it == "youtu.be" || it == "youtube.com" || it.endsWith(".youtube.com") } == true
+    /**
+     * Sitios donde el navegador no sirve de plan B. YouTube: solo se quedaba 30 s esperando (por ejemplo, ante un 429).
+     * TikTok: su `<video>` es un `blob:`, así que daba la portada como «imagen» o la animación del logo como video; y con
+     * esto último el sitio quedaba en `hosts_navegador` y ningún TikTok volvía a bajar como video.
+     */
+    private fun sinNavegador(url: String) = esYoutube(url) || esDe(url, "tiktok.com")
+
+    private fun esYoutube(url: String) = esDe(url, "youtu.be") || esDe(url, "youtube.com")
+
+    private fun esDe(url: String, sitio: String) = runCatching { java.net.URI(url).host }.getOrNull()
+        ?.let { it == sitio || it.endsWith(".$sitio") } == true
 
     private suspend fun analizarCon(url: String, clientes: String): Analisis = withContext(Dispatchers.IO) {
         val req = YoutubeDLRequest(url).apply {
