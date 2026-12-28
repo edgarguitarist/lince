@@ -97,8 +97,8 @@ object Motor {
         Fotos.directa(url)?.let { return it }
         directo(url)?.let { return it }
         val tuit = Fotos.tuit(url)
-        if (tuit != null && !tuit.conVideo && tuit.imagenes.isNotEmpty()) return Analisis.Imagenes(tuit.titulo, url, tuit.imagenes)
-        val r = analizarPagina(ctx, url)
+        if (tuit != null && tuit.videos.isEmpty() && tuit.imagenes.isNotEmpty()) return Analisis.Imagenes(tuit.titulo, url, tuit.imagenes)
+        val r = analizarPagina(ctx, url, tuit)
         // La actualización diaria de yt-dlp, ahora que el análisis ya no compite con ella por la red.
         (ctx.applicationContext as? Lince)?.scope?.launch { runCatching { actualizar(ctx.applicationContext) } }
         // Un tuit con video y fotos: el video sale de yt-dlp y las fotos quedan a mano en la hoja.
@@ -108,11 +108,11 @@ object Motor {
     /** Las fotos de la página de un video ya analizado; si no hay, su miniatura. */
     suspend fun imagenes(ctx: Context, v: Video): Analisis.Imagenes? {
         if (v.imagenes.isNotEmpty()) return Analisis.Imagenes(v.titulo, v.url, v.imagenes)
-        val web = if (esYoutube(v.url)) null else Navegador.analizar(ctx, v.url, soloImagenes = true) as? Analisis.Imagenes
+        val web = if (esYoutube(v.url) || esX(v.url)) null else Navegador.analizar(ctx, v.url, soloImagenes = true) as? Analisis.Imagenes
         return web ?: v.miniatura?.let { Analisis.Imagenes(v.titulo, v.url, listOf(Imagen(it))) }
     }
 
-    private suspend fun analizarPagina(ctx: Context, url: String): Analisis {
+    private suspend fun analizarPagina(ctx: Context, url: String, tuit: Fotos.Tuit?): Analisis {
         // Los sitios donde yt-dlp ya fue bloqueado van directo al navegador: ahorra los segundos del intento fallido
         // (y, si la app recién abre, no espera a que arranque Python).
         val host = runCatching { java.net.URI(url).host.removePrefix("www.").removePrefix("m.") }.getOrNull()
@@ -125,6 +125,7 @@ object Motor {
         return try {
             analizarUnaVez(url)
         } catch (e: Exception) {
+            tuit?.let { deTuit(it) }?.let { return it }
             // Primero el navegador (sitios que bloquean a yt-dlp por su huella TLS, o publicaciones de fotos, donde
             // yt-dlp no encuentra ningún video); si tampoco, puede ser un
             // yt-dlp viejo: se actualiza y se reintenta una vez.
@@ -135,6 +136,17 @@ object Motor {
             }
             if (actualizar(ctx, forzar = true)) analizarUnaVez(url) else throw e
         }
+    }
+
+    /** Los videos de un tuit que yt-dlp no pudo analizar (los sensibles piden sesión). */
+    private suspend fun deTuit(t: Fotos.Tuit): Analisis? {
+        if (t.videos.size > 1) {
+            return Analisis.Lista(t.titulo, t.videos.mapIndexed { i, v -> Entrada(v.formatos[0].url!!, "${t.titulo} (${i + 1})", v.duracion) })
+        }
+        val v = t.videos.firstOrNull() ?: return null
+        val f = v.formatos[0]
+        val tam = withContext(Dispatchers.IO) { Navegador.tamano(f.url!!, v.url) }
+        return Analisis.Unico(v.copy(formatos = listOf(f.copy(tam = tam))))
     }
 
     private suspend fun analizarUnaVez(url: String): Analisis {
@@ -152,10 +164,13 @@ object Motor {
      * Sitios donde el navegador no sirve de plan B. YouTube: solo se quedaba 30 s esperando (por ejemplo, ante un 429).
      * TikTok: su `<video>` es un `blob:`, así que daba la portada como «imagen» o la animación del logo como video; y con
      * esto último el sitio quedaba en `hosts_navegador` y ningún TikTok volvía a bajar como video.
+     * X: sin sesión solo muestra la miniatura, y difuminada si el tuit es sensible.
      */
-    private fun sinNavegador(url: String) = esYoutube(url) || esDe(url, "tiktok.com")
+    private fun sinNavegador(url: String) = esYoutube(url) || esDe(url, "tiktok.com") || esX(url)
 
     private fun esYoutube(url: String) = esDe(url, "youtu.be") || esDe(url, "youtube.com")
+
+    private fun esX(url: String) = esDe(url, "x.com") || esDe(url, "twitter.com")
 
     private fun esDe(url: String, sitio: String) = runCatching { java.net.URI(url).host }.getOrNull()
         ?.let { it == sitio || it.endsWith(".$sitio") } == true

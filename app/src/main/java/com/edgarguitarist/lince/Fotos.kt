@@ -18,32 +18,47 @@ object Fotos {
         return Analisis.Imagenes(ruta.substringAfterLast('/').substringBeforeLast('.').ifBlank { "Imagen" }, url, listOf(Imagen(url)))
     }
 
-    class Tuit(val titulo: String, val imagenes: List<Imagen>, val conVideo: Boolean)
+    /** `videos` trae la URL directa del MP4 de X en su mejor calidad, por si yt-dlp no puede con el tuit. */
+    class Tuit(val titulo: String, val imagenes: List<Imagen>, val videos: List<Video>)
 
     /**
-     * X no muestra los tuits sin iniciar sesión y yt-dlp solo saca videos, pero la API pública de los tuits
-     * insertados entrega las fotos (medido el 2026-11-14). Devuelve null si el enlace no es un tuit o la API falla.
+     * X no muestra los tuits sin iniciar sesión, y los marcados como sensibles tampoco se los da a yt-dlp. La API de
+     * vxtwitter entrega fotos y videos de todos; la de tuits insertados de X responde 403 (medido el 2026-12-27).
+     * Devuelve null si el enlace no es un tuit o la API falla.
      */
     suspend fun tuit(url: String): Tuit? = withContext(Dispatchers.IO) {
         val id = reTuit.find(url)?.groupValues?.get(1) ?: return@withContext null
         runCatching {
-            val c = URL("https://cdn.syndication.twimg.com/tweet-result?id=$id&token=a").openConnection() as HttpURLConnection
+            // Sin User-Agent de navegador: con él, Cloudflare responde 403.
+            val c = URL("https://api.vxtwitter.com/i/status/$id").openConnection() as HttpURLConnection
             c.connectTimeout = 8000
             c.readTimeout = 8000
-            c.setRequestProperty("User-Agent", Navegador.UA)
             val j = try {
                 JSONObject(c.inputStream.bufferedReader().readText())
             } finally {
                 c.disconnect()
             }
-            val medios = j.optJSONArray("mediaDetails")
-            val lista = (0 until (medios?.length() ?: 0)).mapNotNull { medios!!.optJSONObject(it) }
-            val fotos = lista.filter { it.optString("type") == "photo" }
-                .mapNotNull { m -> m.optString("media_url_https").takeIf { it.startsWith("http") } }
-                .map { Imagen("$it?name=orig", "$it?name=small") }
-            val autor = j.optJSONObject("user")?.optString("name").orEmpty()
+            val medios = j.optJSONArray("media_extended")
+            val (fotos, videos) = (0 until (medios?.length() ?: 0)).mapNotNull { medios!!.optJSONObject(it) }
+                .filter { it.optString("url").startsWith("http") }
+                .partition { it.optString("type") == "image" }
+            val imagenes = fotos.map { it.getString("url") }.map { Imagen("$it?name=orig", "$it?name=small") }
+            val autor = j.optString("user_name")
             val texto = j.optString("text").substringBefore("https://t.co/").substringBefore("http://t.co/").trim()
-            Tuit(listOf(autor, texto).filter { it.isNotBlank() }.joinToString(": ").ifBlank { "Tuit $id" }, fotos, lista.size > fotos.size)
+            val titulo = listOf(autor, texto).filter { it.isNotBlank() }.joinToString(": ").ifBlank { "Tuit $id" }
+            Tuit(titulo, imagenes, videos.map { v ->
+                val alto = v.optJSONObject("size")?.optInt("height")?.takeIf { it > 0 }
+                Video(
+                    url = url,
+                    titulo = titulo,
+                    miniatura = v.optString("thumbnail_url").takeIf { it.startsWith("http") },
+                    duracion = v.optDouble("duration_millis").takeIf { it > 0 }?.div(1000),
+                    autor = autor,
+                    formatos = listOf(Formato("tuit", "mp4", alto, null, null, null, v.getString("url"))),
+                    subtitulos = emptyList(),
+                    directo = true,
+                )
+            })
         }.getOrNull()
     }
 }
